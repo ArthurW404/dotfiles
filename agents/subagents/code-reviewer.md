@@ -19,7 +19,7 @@ Analyze the current branch or staged git diff against the repository's coding st
 ## Review Protocol
 1. **Inspect Changes**:
    - Check status and diff: `git diff --cached` (or `git diff HEAD~1` / `git diff master...HEAD`).
-   - Identify touched files and determine applicable language style guides (e.g., [`python-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/python-style/SKILL.md), [`cpp-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/cpp-style/SKILL.md), [`shell-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/shell-style/SKILL.md)).
+   - Identify touched files and determine applicable language style guides (e.g., [`python-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/python-style/SKILL.md), [`typescript-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/typescript-style/SKILL.md), [`cpp-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/cpp-style/SKILL.md), [`shell-style`](file:///Users/arthur/Projects/dotfiles/agents/skills/shell-style/SKILL.md)).
 
 2. **Check Against Code Review Checklist**:
    - **PR Diff Sizing Budget**: Is the diff `< 200 lines` across `≤ 3–5 files`? If `> 300 lines`, flag `DIFF BUDGET WARNING` and specify where to split into sequential PR slices.
