@@ -11,7 +11,7 @@ Works natively on Linux (`apt` on Debian/Ubuntu, `pacman` on Arch, `dnf` on Fedo
   - [`.config/starship.toml`](./.config/starship.toml) — Sleek, minimalist cross-shell prompt (uses universal Unicode symbols with no patched font required).
   - [`.zshenv`](./.zshenv), [`.zshrc`](./.zshrc), & [`.bashrc`](./.bashrc) — Cross-platform non-interactive `PATH` setup (so agent subshells always find `~/.local/bin`, `~/.cargo/bin`, `pnpm`, `/snap/bin`, or macOS Homebrew) and guarded interactive configs.
 - **Editor & Developer CLI Tools**:
-  - [`.config/nvim/init.lua`](./.config/nvim/init.lua) & [`.vimrc`](./.vimrc) — Modern Lua Neovim configuration (with `lazy.nvim`, Treesitter, Telescope, and LSP for `clangd`, `basedpyright`, `ruff`, `lua_ls`) plus classic Vim config.
+  - [`.config/nvim/init.lua`](./.config/nvim/init.lua) & [`.vimrc`](./.vimrc) — Modern Lua Neovim configuration (with `lazy.nvim`, Treesitter, Telescope, and LSP for `clangd`, `basedpyright`, `ruff`, `vtsls`, `biome`, `lua_ls`) plus classic Vim config.
   - [`.config/ruff/ruff.toml`](./.config/ruff/ruff.toml) — Global fallback Ruff config enabling complexity checks (`C901`, `PLR`, `SIM`, `RET`) and type annotation checks (`ANN`).
   - [`.gitconfig`](./.gitconfig) & [`.config/git/ignore`](./.config/git/ignore) — Shared Git ergonomics (Delta syntax-highlighted pager with automatic `less` fallback, histogram diff, `zdiff3`, rebase-by-default, aliases, global ignore) with machine-local identity isolated in untracked `.gitconfig.local`.
   - [`.config/tmux/tmux.conf`](./.config/tmux/tmux.conf) — Ergonomic `tmux` setup (truecolor, Catppuccin Mocha status bar, mouse support, 1-indexed windows/panes, `vi` keys).
@@ -23,6 +23,7 @@ Works natively on Linux (`apt` on Debian/Ubuntu, `pacman` on Arch, `dnf` on Fedo
     - [`cpp-style`](./agents/skills/cpp-style/SKILL.md) — Google C++ Style Guide & C++ Core Guidelines (RAII, smart pointers, `string_view`/`span`, IWYU).
     - [`python-style`](./agents/skills/python-style/SKILL.md) — Google Python Style Guide & PEP 8 (strict 3.10+ typing, dataclasses, `pathlib`, docstrings, `ruff`/`pytest`).
     - [`python-uv`](./agents/skills/python-uv/SKILL.md) — `uv` project, dependency, and PEP 723 script workflows.
+    - [`typescript-style`](./agents/skills/typescript-style/SKILL.md) — Strict `tsconfig.json`, Biome v2 / ESLint `strictTypeChecked` complexity rules, React hook hygiene, and `pnpm` workflows.
     - [`shell-style`](./agents/skills/shell-style/SKILL.md) — Google Shell Style Guide (`set -euo pipefail`, defensive quoting, when to switch to Python).
     - [`code-review`](./agents/skills/code-review/SKILL.md) — Pre-commit engineering & security review checklist.
     - [`dotfiles-sync`](./agents/skills/dotfiles-sync/SKILL.md) — Workflow for maintaining and syncing this repository.

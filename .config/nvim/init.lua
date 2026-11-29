@@ -192,7 +192,7 @@ if uv.fs_stat(lazypath) then
                     local ts_ok, configs = pcall(require, "nvim-treesitter.configs")
                     if ts_ok then
                         configs.setup({
-                            ensure_installed = { "c", "cpp", "python", "lua", "bash", "markdown", "json", "yaml" },
+                            ensure_installed = { "c", "cpp", "python", "lua", "bash", "markdown", "json", "yaml", "javascript", "typescript", "tsx" },
                             highlight = { enable = true },
                             indent = { enable = true },
                         })
@@ -214,7 +214,7 @@ if uv.fs_stat(lazypath) then
                     local mlsp_ok, mlsp = pcall(require, "mason-lspconfig")
                     if mlsp_ok then
                         mlsp.setup({
-                            ensure_installed = { "clangd", "basedpyright", "ruff", "lua_ls" },
+                            ensure_installed = { "clangd", "basedpyright", "ruff", "vtsls", "biome", "lua_ls" },
                         })
                     end
 
@@ -249,6 +249,8 @@ if uv.fs_stat(lazypath) then
                             },
                         },
                         ruff = {},
+                        vtsls = {},
+                        biome = {},
                         lua_ls = {
                             settings = {
                                 Lua = {
