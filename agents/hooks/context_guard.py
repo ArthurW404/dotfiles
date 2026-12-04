@@ -34,6 +34,7 @@ class TranscriptStats:
     size_bytes: int
     latest_user_step: int | None
     idle_minutes: float | None
+    is_user_turn: bool = False
 
 
 def _sanitize_session_id(raw: str | None) -> str:
@@ -55,15 +56,7 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
         return None
 
 
-def _read_tail_entries(transcript_path: Path, size_bytes: int) -> list[dict[str, Any]]:
-    offset = max(0, size_bytes - TAIL_READ_BYTES)
-    with open(transcript_path, "rb") as fh:
-        if offset > 0:
-            fh.seek(offset)
-        raw_chunk = fh.read()
-    lines = raw_chunk.decode("utf-8", errors="ignore").splitlines()
-    if offset > 0 and lines:
-        lines = lines[1:]  # Drop potentially truncated leading line from byte seek.
+def _parse_jsonl_lines(lines: list[str]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for line in lines:
         if not line.strip():
@@ -77,16 +70,45 @@ def _read_tail_entries(transcript_path: Path, size_bytes: int) -> list[dict[str,
     return entries
 
 
+def _read_tail_entries(transcript_path: Path, size_bytes: int) -> list[dict[str, Any]]:
+    window = TAIL_READ_BYTES
+    while True:
+        offset = max(0, size_bytes - window)
+        with open(transcript_path, "rb") as fh:
+            if offset > 0:
+                fh.seek(offset)
+            raw_chunk = fh.read()
+        lines = raw_chunk.decode("utf-8", errors="ignore").splitlines()
+        if offset > 0 and lines:
+            lines = lines[1:]  # Drop potentially truncated leading line from byte seek.
+        entries = _parse_jsonl_lines(lines)
+        has_non_system = any(e.get("type") != "SYSTEM_MESSAGE" for e in entries)
+        if has_non_system or offset == 0:
+            return entries
+        window *= 2
+
+
+def _ends_with_user_turn(entries: list[dict[str, Any]]) -> bool:
+    """Return True if transcript tail represents a user turn (ignoring trailing hook SYSTEM_MESSAGEs)."""
+    for entry in reversed(entries):
+        etype = entry.get("type")
+        if etype == "SYSTEM_MESSAGE":
+            continue
+        return etype == "USER_INPUT"
+    return False
+
+
 def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> TranscriptStats:
     """Inspect transcript tail for total steps, file size, and pre-turn idle time."""
     base_steps = max(0, initial_num_steps)
     if transcript_path is None or not transcript_path.is_file():
-        return TranscriptStats(base_steps, 0, None, None)
+        return TranscriptStats(base_steps, 0, None, None, False)
     size_bytes = transcript_path.stat().st_size
     entries = _read_tail_entries(transcript_path, size_bytes)
     steps = max(base_steps, len(entries))
     if entries and isinstance(entries[-1].get("step_index"), int):
         steps = max(steps, entries[-1]["step_index"] + 1)
+    is_user_turn = _ends_with_user_turn(entries)
 
     latest_user_step: int | None = None
     idle_minutes: float | None = None
@@ -101,7 +123,7 @@ def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> 
             if t_user is not None and t_prev is not None and t_user >= t_prev:
                 idle_minutes = (t_user - t_prev).total_seconds() / 60.0
         break
-    return TranscriptStats(steps, size_bytes, latest_user_step, idle_minutes)
+    return TranscriptStats(steps, size_bytes, latest_user_step, idle_minutes, is_user_turn)
 
 
 def _state_path(conversation_id: str, state_dir: Path | None = None) -> Path:
@@ -165,6 +187,8 @@ def evaluate_payload(payload: dict[str, Any], state_dir: Path | None = None) -> 
     transcript_path = Path(raw_tp) if isinstance(raw_tp, str) and raw_tp.strip() else None
     initial_steps = payload.get("initialNumSteps") if isinstance(payload.get("initialNumSteps"), int) else 0
     stats = inspect_transcript(transcript_path, initial_steps)
+    if not stats.is_user_turn:
+        return {}
 
     conv_id = payload.get("conversationId") or payload.get("session_id")
     using_default_dir = state_dir is None
