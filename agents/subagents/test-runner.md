@@ -26,11 +26,11 @@ Run local test suites, linters, and type checkers. Absorb verbose compiler warni
 
 2. **Execute Tests (Output-Compaction Discipline)**:
    - Always pass concise/quiet flags first to prevent passing-test noise from flooding context:
-     - Python: `uv run pytest -q --tb=short`
+     - Python: `uv run pytest -q --tb=short` (add `--no-cov` in read-only sandboxes when `pyproject.toml` enables `pytest-cov`)
      - Rust: `cargo test --quiet`
      - Node / TS: `pnpm test -- --reporter=dot` (or project quiet equivalent)
      - C / C++: `ctest --output-on-failure`
-   - Run targeted affected modules before full suites when iterating.
+   - Run targeted affected modules before full suites when iterating, and use `compact-log <log-file>` to summarize large or truncated test/build logs.
    - Never echo verbose passing output: on full pass, report only the summary counts and timing.
    - On failure, group identical root causes together and cap raw traceback excerpts to ~30 high-signal lines per distinct failure.
 

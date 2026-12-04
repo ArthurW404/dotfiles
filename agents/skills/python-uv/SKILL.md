@@ -36,3 +36,7 @@ Use `uv` for all Python project, environment, and script workflows unless the re
    uv add --script <script.py> <package>
    uv run <script.py>
    ```
+
+## Sandbox Notes
+- Commands that write to user-global `uv` tool caches or access PyPI (`uvx`, `uv tool`, `uv add`) fail in Antigravity's default sandbox — run them with `BypassSandbox: true` on the first attempt.
+- Inside read-only sandboxes (e.g., `research` subagents), pass `--no-cov` (or `-o addopts=""`) to `uv run pytest` when `pyproject.toml` enables `pytest-cov` by default so `.coverage` writes do not fail with `Operation not permitted`.
