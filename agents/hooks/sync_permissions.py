@@ -109,6 +109,25 @@ def _ensure_claude_hook(entries: list[dict], matcher: str, command: str) -> tupl
     return updated, changed
 
 
+def to_claude_rule(rule: str) -> str:
+    """Translate Antigravity permission rules into native Claude Code syntax."""
+    if not rule.endswith(")"):
+        return rule
+    if rule.startswith("command("):
+        cmd = rule[len("command(") : -1].strip()
+        return f"Bash({cmd}{'' if cmd.endswith('*') else ' *'})" if cmd else rule
+    if rule.startswith("read_url("):
+        domain = rule[len("read_url(") : -1].strip()
+        return f"WebFetch(domain:{domain})" if domain else rule
+    if rule.startswith("mcp("):
+        spec = rule[len("mcp(") : -1].strip()
+        if "/" in spec:
+            server, tool = (part.strip() for part in spec.split("/", 1))
+            return f"mcp__{server}__{tool}" if server and tool else rule
+        return f"mcp__{spec}__*" if spec else rule
+    return rule
+
+
 def sync_claude(
     settings_path: Path,
     baseline: dict,
@@ -118,21 +137,27 @@ def sync_claude(
     settings = load_json(settings_path)
     changed = False
 
-    base_allow = baseline.get("allow", [])
-    base_deny = baseline.get("deny", [])
+    base_allow = [to_claude_rule(r) for r in baseline.get("allow", [])]
+    base_deny = [to_claude_rule(r) for r in baseline.get("deny", [])]
 
     perms = settings.setdefault("permissions", {})
-    existing_allow = set(perms.get("allow", []))
-    new_allow = sorted(list(existing_allow.union(base_allow)))
+    existing_allow = {to_claude_rule(r) for r in perms.get("allow", [])}
+    new_allow = sorted(existing_allow.union(base_allow))
     if new_allow != perms.get("allow", []):
         perms["allow"] = new_allow
         changed = True
 
-    existing_deny = set(perms.get("deny", []))
-    new_deny = sorted(list(existing_deny.union(base_deny)))
+    existing_deny = {to_claude_rule(r) for r in perms.get("deny", [])}
+    new_deny = sorted(existing_deny.union(base_deny))
     if new_deny != perms.get("deny", []):
         perms["deny"] = new_deny
         changed = True
+
+    if "ask" in perms:
+        new_ask = sorted({to_claude_rule(r) for r in perms.get("ask", [])})
+        if new_ask != perms.get("ask", []):
+            perms["ask"] = new_ask
+            changed = True
 
     # Configure PreToolUse safety hook & PostToolUse breadcrumb hook
     hooks = settings.setdefault("hooks", {})

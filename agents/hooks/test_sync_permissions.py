@@ -24,7 +24,11 @@ class TestSyncPermissions(unittest.TestCase):
             settings_path.write_text(
                 json.dumps(
                     {
-                        "permissions": {"allow": ["command(custom)"], "deny": []},
+                        "permissions": {
+                            "allow": ["command(custom)", "mcp(discord)", "Read(./README.md)"],
+                            "ask": ["command(git push --force-with-lease)"],
+                            "deny": ["command(rm -rf /)"],
+                        },
                         "hooks": {
                             "PreToolUse": [
                                 {"matcher": "Bash", "command": safety_cmd},
@@ -35,14 +39,38 @@ class TestSyncPermissions(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            baseline = {"allow": ["command(git status)"], "deny": ["command(rm -rf /)"]}
+            baseline = {
+                "allow": [
+                    "command(git status)",
+                    "read_url(docs.python.org)",
+                    "mcp(discord/discord_list_channels)",
+                ],
+                "deny": ["command(rm -rf /)", "command(git push --force)"],
+            }
 
             changed = sync_permissions.sync_claude(settings_path, baseline, hooks_dir=hooks_dir)
             self.assertTrue(changed)
 
             data = json.loads(settings_path.read_text(encoding="utf-8"))
-            self.assertEqual(data["permissions"]["allow"], ["command(custom)", "command(git status)"])
-            self.assertEqual(data["permissions"]["deny"], ["command(rm -rf /)"])
+            self.assertEqual(
+                data["permissions"]["allow"],
+                [
+                    "Bash(custom *)",
+                    "Bash(git status *)",
+                    "Read(./README.md)",
+                    "WebFetch(domain:docs.python.org)",
+                    "mcp__discord__*",
+                    "mcp__discord__discord_list_channels",
+                ],
+            )
+            self.assertEqual(
+                data["permissions"]["ask"],
+                ["Bash(git push --force-with-lease *)"],
+            )
+            self.assertEqual(
+                data["permissions"]["deny"],
+                ["Bash(git push --force *)", "Bash(rm -rf / *)"],
+            )
 
             pre = data["hooks"]["PreToolUse"]
             self.assertEqual(len(pre), 2)
