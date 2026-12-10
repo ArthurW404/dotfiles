@@ -19,6 +19,10 @@ from pathlib import Path
 PUSH_VALUE_FLAGS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 COMMIT_MSG_VALUE_FLAGS = {"-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message"}
 DB_BINARY_RE = re.compile(r"\.(?:sqlite3?|db|duckdb)(?:-(?:wal|shm))?$", re.IGNORECASE)
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SUDO_VALUE_FLAGS = {"-u", "--user", "-g", "--group", "-C", "--close-from", "-h", "--host", "-p", "--prompt", "-r", "-t"}
+REMOTE_FETCHERS = frozenset({"curl", "wget"})
+SHELL_BINARIES = frozenset({"sh", "bash", "zsh", "fish"})
 DECISION_RANK = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
 
 ALLOWED_FF_TARGETS = {
@@ -102,14 +106,84 @@ def _tokenize(cmd: str) -> list[str]:
         return cmd.strip().split()
 
 
+def _consume_env_flags(tokens: list[str], idx: int) -> tuple[list[str], int, str | None]:
+    """Parse `env` options, propagating -C/--chdir and expanding -S/--split-string."""
+    env_cwd: str | None = None
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        flag = tokens[idx]
+        if flag == "--":
+            idx += 1
+            break
+        if flag in ("-C", "--chdir") and idx + 1 < len(tokens):
+            env_cwd = tokens[idx + 1]
+            idx += 2
+        elif flag.startswith("--chdir="):
+            env_cwd = flag.split("=", 1)[1]
+            idx += 1
+        elif flag in ("-S", "--split-string") and idx + 1 < len(tokens):
+            tokens = tokens[:idx] + _tokenize(tokens[idx + 1]) + tokens[idx + 2 :]
+        elif flag.startswith("--split-string="):
+            tokens = tokens[:idx] + _tokenize(flag.split("=", 1)[1]) + tokens[idx + 1 :]
+        elif not flag.startswith("--") and len(flag) > 1 and flag[-1] == "C" and idx + 1 < len(tokens):
+            env_cwd = tokens[idx + 1]
+            idx += 2
+        elif not flag.startswith("--") and len(flag) > 1 and flag[-1] == "S" and idx + 1 < len(tokens):
+            tokens = tokens[:idx] + _tokenize(tokens[idx + 1]) + tokens[idx + 2 :]
+        elif flag in ("-u", "--unset") or (not flag.startswith("--") and len(flag) > 1 and flag[-1] == "u"):
+            idx += 2
+        else:
+            idx += 1
+    return tokens, idx, env_cwd
+
+
+def _consume_command_flags(tokens: list[str], idx: int) -> int | None:
+    """Advance past `command`/`builtin` flags; return None for query flags (-v/-V)."""
+    while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] != "--":
+        if any(ch in tokens[idx][1:] for ch in ("v", "V")):
+            return None
+        idx += 1
+    return idx + 1 if idx < len(tokens) and tokens[idx] == "--" else idx
+
+
+def _consume_sudo_flags(tokens: list[str], idx: int) -> int:
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        flag = tokens[idx]
+        if flag == "--":
+            return idx + 1
+        idx += 2 if flag in SUDO_VALUE_FLAGS else 1
+    return idx
+
+
+def _strip_shell_wrappers(tokens: list[str]) -> tuple[list[str], str | None]:
+    """Strip leading env assignments and command/builtin/env/sudo wrappers."""
+    idx, env_cwd = 0, None
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok):
+            idx += 1
+        elif tok in ("command", "builtin"):
+            nxt = _consume_command_flags(tokens, idx + 1)
+            if nxt is None:
+                break
+            idx = nxt
+        elif tok == "env":
+            tokens, idx, new_cwd = _consume_env_flags(tokens, idx + 1)
+            env_cwd = new_cwd or env_cwd
+        elif tok == "sudo":
+            idx = _consume_sudo_flags(tokens, idx + 1)
+        else:
+            break
+    return tokens[idx:], env_cwd
+
+
 def parse_git_command(cmd: str) -> tuple[str | None, str | None, list[str]]:
     """Parse git subcommand, target working directory, and arguments."""
-    tokens = _tokenize(cmd)
-    if not tokens or tokens[0] != "git":
+    tokens, env_cwd = _strip_shell_wrappers(_tokenize(cmd))
+    if not tokens or Path(tokens[0]).name != "git":
         return None, None, []
 
     idx = 1
-    target_dir = None
+    target_dir = env_cwd
     while idx < len(tokens):
         token = tokens[idx]
         if token == "-C" and idx + 1 < len(tokens):
@@ -130,8 +204,8 @@ def parse_git_command(cmd: str) -> tuple[str | None, str | None, list[str]]:
     return None, target_dir, []
 
 
-def push_refspecs(args: list[str]) -> list[str]:
-    """Return refspecs of a `git push` invocation (positionals after remote)."""
+def _raw_push_refspecs(args: list[str]) -> list[str]:
+    """Return raw refspecs of a `git push` invocation (preserving leading '+')."""
     positionals = []
     rest = iter(args)
     for token in rest:
@@ -141,7 +215,12 @@ def push_refspecs(args: list[str]) -> list[str]:
             next(rest, None)
         elif not token.startswith("-"):
             positionals.append(token)
-    return [spec.lstrip("+") for spec in positionals[1:]]
+    return positionals[1:]
+
+
+def push_refspecs(args: list[str]) -> list[str]:
+    """Return refspecs of a `git push` invocation (positionals after remote)."""
+    return [spec.lstrip("+") for spec in _raw_push_refspecs(args)]
 
 
 def pushes_to_protected(refspecs: list[str]) -> bool:
@@ -346,6 +425,46 @@ def _check_worktree_add(args: list[str]) -> tuple[str, str] | None:
     return None
 
 
+def _has_short_flag(args: list[str], letters: str) -> bool:
+    """Return True if any short-flag token contains one of the given flag letters."""
+    return any(
+        arg.startswith("-") and not arg.startswith("--") and any(ch in arg[1:] for ch in letters)
+        for arg in args
+    )
+
+
+def _eval_git_push(git_args: list[str], branch: str | None, in_memory_repo: bool) -> tuple[str, str]:
+    """Evaluate `git push` tokens against force-push and protected-branch rules."""
+    if "--force" in git_args or _has_short_flag(git_args, "f"):
+        return "deny", "Destructive 'git push --force' is strictly prohibited. Use standard push."
+
+    raw_refspecs = _raw_push_refspecs(git_args)
+    refspecs = [spec.lstrip("+") for spec in raw_refspecs]
+    has_lease = any(a == "--force-with-lease" or a.startswith("--force-with-lease=") for a in git_args)
+    has_plus = any(spec.startswith("+") for spec in raw_refspecs)
+    targets_protected = pushes_to_protected(refspecs) or (
+        branch in ("main", "master") and pushes_current_branch(refspecs)
+    )
+
+    if targets_protected and not in_memory_repo:
+        return "deny", "Direct push to 'main'/'master' is prohibited. Work on feature branches."
+    if has_lease:
+        return "force_ask", "'git push --force-with-lease' rewrites remote history. User confirmation required."
+    if has_plus:
+        return "deny", "Force-pushing via '+' refspec prefix is prohibited. Use standard push."
+    reason = "Push to main permitted for agent-memory repository" if targets_protected else "Safe git push on feature branch"
+    return "allow", reason
+
+
+def _force_resets_protected_branch(subcmd: str, args: list[str]) -> bool:
+    """Return True if `checkout -B` or `switch -C` force-resets main/master."""
+    flag = "-B" if subcmd == "checkout" else "-C"
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args) and args[i + 1] in ("main", "master"):
+            return True
+    return False
+
+
 def eval_git_command(
     git_subcmd: str, git_dir: str | None, git_args: list[str], cmd: str
 ) -> tuple[str, str]:
@@ -357,6 +476,9 @@ def eval_git_command(
         wt_result = _check_worktree_add(git_args)
         if wt_result is not None:
             return wt_result
+
+    if git_subcmd in ("checkout", "switch") and _force_resets_protected_branch(git_subcmd, git_args):
+        return "deny", "Force-resetting protected branch 'main'/'master' is prohibited."
 
     if git_subcmd in ("checkout", "switch", "branch", "worktree"):
         fresh_decision, fresh_reason = check_branch_creation_freshness(git_subcmd, git_args, git_dir)
@@ -372,31 +494,21 @@ def eval_git_command(
         return "deny", f"Direct commits to '{branch}' are prohibited. Work on feature branches."
 
     if git_subcmd == "push":
-        if re.search(r"\s(--force|-f)(\s|$)", cmd) and "--force-with-lease" not in cmd:
-            return "deny", "Destructive 'git push --force' is strictly prohibited. Use standard push."
-        if "--force-with-lease" in cmd:
-            return "force_ask", "'git push --force-with-lease' rewrites remote history. User confirmation required."
-        refspecs = push_refspecs(git_args)
-        if pushes_to_protected(refspecs):
-            if in_memory_repo:
-                return "allow", "Push to main permitted for agent-memory repository"
-            return "deny", "Direct push to 'main'/'master' is prohibited. Work on feature branches."
-        if branch in ("main", "master") and pushes_current_branch(refspecs):
-            if in_memory_repo:
-                return "allow", "Push to main permitted for agent-memory repository"
-            return "deny", f"Direct push while on '{branch}' branch is prohibited. Work on feature branches."
-        return "allow", "Safe git push on feature branch"
+        return _eval_git_push(git_args, branch, in_memory_repo)
 
-    if git_subcmd == "reset" and re.search(r"\s--hard\b", cmd):
+    if git_subcmd == "reset" and "--hard" in git_args:
         return "deny", "'git reset --hard' destroys uncommitted changes. Use 'git stash' or targeted checkout."
-    if git_subcmd == "clean" and re.search(r"\s-[a-zA-Z]*f", cmd):
+    if git_subcmd == "clean" and ("--force" in git_args or _has_short_flag(git_args, "f")):
         return "deny", "'git clean -f' permanently deletes untracked files without recovery."
     if git_subcmd in ("checkout", "restore") and (
         re.search(r"\s(--\s+)?\.\s*$", cmd) or re.search(r"\s(--staged\s+)?\.\s*$", cmd)
     ):
         return "force_ask", "Wholesale discard of all working tree changes. User confirmation required."
-    if git_subcmd == "branch" and re.search(r"\s-[a-zA-Z]*D\b", cmd):
-        return "force_ask", "Force deleting a git branch ('git branch -D'). User confirmation required."
+    if git_subcmd == "branch":
+        if _is_protected_branch_force_move(git_args, branch):
+            return "deny", "Force-moving or overwriting protected branch 'main'/'master' is prohibited."
+        if _has_short_flag(git_args, "D"):
+            return "force_ask", "Force deleting a git branch ('git branch -D'). User confirmation required."
 
     if git_subcmd in ("rebase", "merge"):
         if any(arg in ("--abort", "--quit") for arg in git_args):
@@ -409,29 +521,70 @@ def eval_git_command(
             return "deny", f"Direct {git_subcmd} on '{branch}' branch is prohibited. Work on feature branches."
         return "allow", f"Safe git {git_subcmd} on feature branch"
 
-    if git_subcmd == "stash" and re.search(r"\b(drop|clear)\b", cmd):
+    if git_subcmd == "stash" and any(arg in ("drop", "clear") for arg in git_args):
         return "force_ask", "Wiping stashed changes ('git stash drop/clear'). User confirmation required."
 
     return "allow", "Safe git command"
 
 
+def _is_protected_branch_force_move(args: list[str], current_branch: str | None = None) -> bool:
+    """Return True if `git branch` force-moves, force-renames, or force-copies main/master."""
+    has_force = "--force" in args or _has_short_flag(args, "f")
+    is_move = _has_short_flag(args, "M") or (has_force and ("--move" in args or _has_short_flag(args, "m")))
+    is_copy = _has_short_flag(args, "C") or (has_force and ("--copy" in args or _has_short_flag(args, "c")))
+    positionals = [arg for arg in args if not arg.startswith("-") and arg not in ("&&", "||", ";", "|")]
+    if is_move:
+        if len(positionals) == 1:
+            return positionals[0] in ("main", "master") or current_branch in ("main", "master")
+        return len(positionals) >= 2 and any(pos in ("main", "master") for pos in positionals[:2])
+    if is_copy:
+        if len(positionals) == 1:
+            return positionals[0] in ("main", "master")
+        return len(positionals) >= 2 and positionals[1] in ("main", "master")
+    return has_force and bool(positionals) and positionals[0] in ("main", "master")
+
+
+def _is_critical_rm_target(target: str) -> bool:
+    """Return True if a parsed `rm` target points at root, home, or parent traversal."""
+    if not target:
+        return False
+    if target.startswith("/") and target.rstrip("/") == "":
+        return True
+    if re.fullmatch(r"/+\*", target):
+        return True
+    if target in ("~", "$HOME", "${HOME}") or target.startswith(("~/", "~*", "$HOME/", "${HOME}/")):
+        return True
+    return target == ".." or target.startswith("../") or "/../" in target or target.endswith("/..")
+
+
+def _check_dangerous_rm(tokens: list[str]) -> tuple[str, str] | None:
+    """Inspect tokenized `rm` command for recursive deletion of critical paths."""
+    if not tokens or Path(tokens[0]).name != "rm":
+        return None
+    recursive = False
+    targets: list[str] = []
+    after_double_dash = False
+    for tok in tokens[1:]:
+        if not after_double_dash and tok == "--":
+            after_double_dash = True
+        elif not after_double_dash and tok.startswith("-"):
+            if tok == "--recursive" or (not tok.startswith("--") and any(ch in tok[1:] for ch in "rR")):
+                recursive = True
+        else:
+            targets.append(tok)
+    if not recursive:
+        return None
+    for target in targets:
+        if _is_critical_rm_target(target):
+            return "deny", f"Dangerous recursive rm targeting critical path ({target}). Blocked by safety guard."
+    return None
+
+
 def eval_system_command(cmd: str) -> tuple[str, str]:
     """Evaluate non-git system commands against destructive patterns."""
-    if re.search(r"\brm\s+-[a-zA-Z]*[rR]", cmd):
-        critical_targets = [
-            r"(?:^|\s)/+(?:\s|$)",
-            r"(?:^|\s)/+\*",
-            r"(?:^|\s)~(?:\s|$)",
-            r"(?:^|\s)~(/|\*)",
-            r"\$HOME\b",
-            r"(?:^|\s)\.\.(?:\s|$|/)",
-        ]
-        for pattern in critical_targets:
-            if re.search(pattern, cmd):
-                return "deny", f"Dangerous recursive rm targeting critical path ({pattern}). Blocked by safety guard."
-
-    if re.search(r"\b(curl|wget)\b.*\|\s*(sh|bash|zsh|fish)\b", cmd):
-        return "deny", "Piping untrusted remote scripts directly to shell (curl | sh) is prohibited."
+    tokens, _ = _strip_shell_wrappers(_tokenize(cmd))
+    if rm_err := _check_dangerous_rm(tokens):
+        return rm_err
 
     if re.search(r"\bchmod\s+-[a-zA-Z]*R\s+777\b", cmd):
         return "deny", "Recursive chmod 777 is unsafe and violates security guidelines."
@@ -439,7 +592,7 @@ def eval_system_command(cmd: str) -> tuple[str, str]:
     if re.search(r"\bdd\s+if=.*of=/dev/[a-z]+", cmd) or re.search(r"\bmkfs\b", cmd):
         return "deny", "Direct disk block device write detected. Blocked by safety guard."
 
-    if re.search(r">\s*(\.env|.*id_rsa|.*secret|.*token)", cmd, re.IGNORECASE):
+    if re.search(r">\|?\s*(\.env|.*id_rsa|.*secret|.*token)", cmd, re.IGNORECASE):
         return "force_ask", "Modifying sensitive credentials/env file via shell redirection."
 
     return "allow", "Command passed safety checks"
@@ -517,15 +670,105 @@ def _apply_cd_segment(segment: str, cwd: str | None) -> tuple[bool, str | None]:
     return True, _resolve_git_dir(targets[0], cwd)
 
 
-def _evaluate_segment(segment: str, cwd: str | None) -> tuple[str, str]:
-    cleaned = segment.strip()
-    if cleaned.startswith("(") and cleaned.endswith(")"):
+def _has_balanced_outer_parens(text: str) -> bool:
+    """Return True when leading `(` balances specifically with trailing `)`."""
+    depth, quote, escaped = 0, None, False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote is None and ch in ("'", '"'):
+            quote = ch
+        elif quote == ch:
+            quote = None
+        elif quote is None and ch in ("(", ")"):
+            depth += 1 if ch == "(" else -1
+            if depth == 0 and i < len(text) - 1:
+                return False
+    return depth == 0
+
+
+def _strip_outer_parens(text: str) -> str:
+    """Strip outer `(...)` only when the opening paren balances the final paren."""
+    cleaned = text.strip()
+    while cleaned.startswith("(") and cleaned.endswith(")") and _has_balanced_outer_parens(cleaned):
         cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def _split_pipe_stages(segment: str) -> list[str]:
+    """Split a command segment on unquoted `|` / `|&` pipes (ignoring `>|` redirects)."""
+    stages: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    i, n = 0, len(segment)
+    while i < n:
+        ch = segment[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+        elif quote is None and ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif quote == ch:
+            quote = None
+            buf.append(ch)
+        elif quote is None and ch == "|" and not (buf and buf[-1] == ">"):
+            if part := "".join(buf).strip():
+                stages.append(part)
+            buf = []
+            if i + 1 < n and segment[i + 1] == "&":
+                i += 1
+        else:
+            buf.append(ch)
+        i += 1
+    if tail := "".join(buf).strip():
+        stages.append(tail)
+    return stages
+
+
+def _has_pipe_to_shell(stages: list[str]) -> bool:
+    """Return True if a curl/wget stage pipes into a shell interpreter stage."""
+    saw_fetcher = False
+    for stage in stages:
+        tokens, _ = _strip_shell_wrappers(_tokenize(_strip_outer_parens(stage)))
+        if not tokens:
+            continue
+        binary = Path(tokens[0]).name
+        if saw_fetcher and binary in SHELL_BINARIES:
+            return True
+        if binary in REMOTE_FETCHERS:
+            saw_fetcher = True
+    return False
+
+
+def _evaluate_stage(stage: str, cwd: str | None) -> tuple[str, str]:
+    cleaned = _strip_outer_parens(stage)
     git_subcmd, git_dir, git_args = parse_git_command(cleaned)
     if git_subcmd:
         effective_dir = _resolve_git_dir(git_dir, cwd)
         return eval_git_command(git_subcmd, effective_dir, git_args, cleaned)
     return eval_system_command(cleaned)
+
+
+def _evaluate_segment(segment: str, cwd: str | None) -> tuple[str, str]:
+    cleaned = _strip_outer_parens(segment)
+    stages = _split_pipe_stages(cleaned)
+    if len(stages) > 1 and _has_pipe_to_shell(stages):
+        return "deny", "Piping untrusted remote scripts directly to shell (curl | sh) is prohibited."
+    worst: tuple[str, str] = ("allow", "Command passed safety checks")
+    for stage in stages:
+        decision, reason = _evaluate_stage(stage, cwd)
+        if DECISION_RANK.get(decision, 0) >= DECISION_RANK.get(worst[0], 0):
+            worst = (decision, reason)
+            if decision == "deny":
+                return worst
+    return worst
 
 
 def evaluate_command(command: str, cwd: str | None = None) -> tuple[str, str]:
@@ -541,9 +784,10 @@ def evaluate_command(command: str, cwd: str | None = None) -> tuple[str, str]:
     current_cwd = cwd
     worst: tuple[str, str] = ("allow", "Command passed safety checks")
     for seg in segments:
-        is_cd, current_cwd = _apply_cd_segment(seg, current_cwd)
-        if is_cd:
-            continue
+        if len(_split_pipe_stages(seg)) == 1:
+            is_cd, current_cwd = _apply_cd_segment(seg, current_cwd)
+            if is_cd:
+                continue
         decision, reason = _evaluate_segment(seg, current_cwd)
         if DECISION_RANK.get(decision, 0) >= DECISION_RANK.get(worst[0], 0):
             worst = (decision, reason)

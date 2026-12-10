@@ -14,6 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import context_guard  # noqa: E402
 
 
+def _entry_json(base: datetime, idx: int, etype: str, content: str | None = None) -> str:
+    payload: dict[str, object] = {
+        "step_index": idx,
+        "type": etype,
+        "created_at": (base + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if content is not None:
+        payload["content"] = content
+    return json.dumps(payload)
+
+
 def _write_transcript(
     path: Path,
     total_steps: int,
@@ -183,6 +194,44 @@ class TestContextGuard(unittest.TestCase):
                 state_dir=state_dir,
             )
             self.assertEqual(res_corrupt, {})
+
+    def test_skips_reactive_system_message_wakeup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "wakeup.jsonl"
+            base = datetime(2026, 12, 3, 5, 30, 0, tzinfo=timezone.utc)
+            lines = [_entry_json(base, 0, "USER_INPUT", "Scheduled audit"), _entry_json(base, 1, "GENERIC", "x" * 360_000)]
+            lines += [_entry_json(base, i, "GENERIC") for i in range(2, 179)] + [_entry_json(base, 179, "SYSTEM_MESSAGE", "Subagent finished")]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = context_guard.evaluate_payload(
+                {"conversationId": "c9", "invocationNum": 1, "initialNumSteps": 180, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertEqual(res, {})
+            self.assertFalse((state_dir / "c9.json").exists())
+
+            lines.append(_entry_json(base, 180, "USER_INPUT", "Follow-up"))
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            res_user = context_guard.evaluate_payload(
+                {"conversationId": "c9", "invocationNum": 1, "initialNumSteps": 181, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("181 steps", res_user["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_large_user_input_and_trailing_hook_system_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "large_user.jsonl"
+            base = datetime(2026, 12, 4, 1, 0, 0, tzinfo=timezone.utc)
+            lines = [_entry_json(base, i, "GENERIC") for i in range(160)]
+            lines += [_entry_json(base, 160, "USER_INPUT", "y" * 70_000), _entry_json(base, 161, "SYSTEM_MESSAGE", "Hook notice")]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            res = context_guard.evaluate_payload(
+                {"conversationId": "c10", "invocationNum": 1, "initialNumSteps": 162, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("162 steps", res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
 
 
 def run_tests() -> None:
