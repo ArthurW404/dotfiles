@@ -121,6 +121,29 @@ class TestSyncPermissions(unittest.TestCase):
             )
             self.assertFalse(sync_permissions.sync_antigravity(cfg_path, baseline))
 
+    def test_load_baseline_from_git_reads_committed_ref_not_working_tree(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "master", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            perms_file = repo / "agents" / "permissions.json"
+            perms_file.parent.mkdir(parents=True)
+            committed = {"allow": ["command(git ls-tree)", "command(oxlint)"], "deny": ["command(rm -rf /)"]}
+            perms_file.write_text(json.dumps(committed), encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "agents/permissions.json"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+            # Mutate working tree on a feature branch; --git-ref master must still return committed master
+            subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "feat/draft"], check=True)
+            perms_file.write_text(json.dumps({"allow": ["command(unmerged)"], "deny": []}), encoding="utf-8")
+
+            loaded = sync_permissions.load_baseline_from_git(repo, "master")
+            self.assertEqual(loaded, committed)
+            self.assertIsNone(sync_permissions.load_baseline_from_git(repo, "nonexistent-ref"))
+
 
 def run_tests() -> None:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSyncPermissions)
