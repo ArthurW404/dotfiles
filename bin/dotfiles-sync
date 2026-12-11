@@ -23,6 +23,7 @@ DOTFILES_DIR="$(cd -P "$SCRIPT_DIR/.." && pwd)"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 LOG_FILE="$STATE_DIR/sync.log"
 SYNC_REV_FILE="$STATE_DIR/last-synced-rev"
+PERMS_REV_FILE="$STATE_DIR/last-perms-rev"
 LOCK_DIR="/tmp/dotfiles-sync.lock"
 
 VERBOSE=false
@@ -282,10 +283,36 @@ else
     if [[ -r "$SYNC_REV_FILE" ]]; then
         LAST_SYNCED="$(tr -d '[:space:]' < "$SYNC_REV_FILE" 2>/dev/null || true)"
     fi
+    LAST_PERMS="$LAST_SYNCED"
+    if [[ -r "$PERMS_REV_FILE" ]]; then
+        LAST_PERMS="$(tr -d '[:space:]' < "$PERMS_REV_FILE" 2>/dev/null || true)"
+    fi
     if [[ -n "$DEFAULT_FULL" && "$LAST_SYNCED" != "$DEFAULT_FULL" ]]; then
-        LAST_SHORT="${LAST_SYNCED:0:7}"
-        LAST_SHORT="${LAST_SHORT:-none}"
-        log "[warn] Permissions/hooks not yet synced for $DEFAULT_BRANCH (${DEFAULT_FULL:0:7} vs $LAST_SHORT); switch to $DEFAULT_BRANCH to apply"
+        PERMS_OK=false
+        [[ "$LAST_PERMS" == "$DEFAULT_FULL" ]] && PERMS_OK=true
+        SYNC_SCRIPT="$DOTFILES_DIR/agents/hooks/sync_permissions.py"
+        if [[ "$PERMS_OK" == false && -f "$SYNC_SCRIPT" ]] \
+            && git -C "$DOTFILES_DIR" diff --quiet "$DEFAULT_BRANCH" -- agents/hooks/sync_permissions.py 2>/dev/null; then
+            if [[ "$DRY_RUN" == true ]]; then
+                log "[dry-run] Would sync permissions from $DEFAULT_BRANCH (${DEFAULT_FULL:0:7}) while on $CURRENT_BRANCH"
+                PERMS_OK=true
+            elif python3 "$SYNC_SCRIPT" --git-ref "$DEFAULT_BRANCH" >/dev/null 2>&1; then
+                mkdir -p "$(dirname "$PERMS_REV_FILE")" 2>/dev/null || true
+                printf '%s\n' "$DEFAULT_FULL" > "$PERMS_REV_FILE" 2>/dev/null || true
+                PERMS_OK=true
+                log "[sync] Synced permissions from $DEFAULT_BRANCH (${DEFAULT_FULL:0:7}) while on $CURRENT_BRANCH"
+            fi
+        fi
+        if [[ "$PERMS_OK" == true && -z "$IS_DIRTY" ]] && git -C "$DOTFILES_DIR" diff --quiet "$DEFAULT_BRANCH" 2>/dev/null; then
+            if [[ "$DRY_RUN" == false ]]; then
+                mkdir -p "$(dirname "$SYNC_REV_FILE")" 2>/dev/null || true
+                printf '%s\n' "$DEFAULT_FULL" > "$SYNC_REV_FILE" 2>/dev/null || true
+            fi
+        else
+            LAST_SHORT="${LAST_SYNCED:0:7}"
+            LAST_SHORT="${LAST_SHORT:-none}"
+            log "[warn] Working tree on $CURRENT_BRANCH differs from $DEFAULT_BRANCH (${DEFAULT_FULL:0:7} vs synced $LAST_SHORT); switch to $DEFAULT_BRANCH to apply remaining updates"
+        fi
     fi
 fi
 
@@ -310,6 +337,7 @@ if [[ "$SYNCED" == true && "$DRY_RUN" == false ]]; then
     if [[ -n "$HEAD_FULL" ]]; then
         mkdir -p "$(dirname "$SYNC_REV_FILE")" 2>/dev/null || true
         printf '%s\n' "$HEAD_FULL" > "$SYNC_REV_FILE" 2>/dev/null || true
+        printf '%s\n' "$HEAD_FULL" > "$PERMS_REV_FILE" 2>/dev/null || true
     fi
 
     NEW_REV="$(git -C "$DOTFILES_DIR" rev-parse --short "$DEFAULT_BRANCH" 2>/dev/null || echo "")"

@@ -26,7 +26,7 @@ This protocol guides how AI agents (Antigravity and Claude Code) read, update, a
 ## 2. Reading Memory
 
 - **Session Initialization**: Check `core.md` and `environment.md` when planning non-trivial tasks or when hardware/OS specifics matter.
-- **Project Context**: Check `projects/<repo-name>.md` when starting work in a repository to review known architectural invariants and past traps.
+- **Project Context**: Check `fd . ~/Projects/agent-memory/projects` (use the canonical path rather than `~/.gemini/memory`, which hits sandbox EPERM from other workspaces) before reading `projects/<repo-name>.md` to review known architectural invariants and past traps.
 - **Lean Retrieval**: Read only the specific topic file needed; do not dump the entire memory folder into context.
 
 ---

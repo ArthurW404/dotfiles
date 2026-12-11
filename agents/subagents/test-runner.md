@@ -26,7 +26,7 @@ Run local test suites, linters, and type checkers. Absorb verbose compiler warni
 
 2. **Execute Tests (Output-Compaction Discipline)**:
    - Always pass concise/quiet flags first to prevent passing-test noise from flooding context:
-     - Python: `uv run pytest -q --tb=short` (add `--no-cov` in read-only sandboxes when `pyproject.toml` enables `pytest-cov`)
+     - Python: `uv run pytest -q --tb=short` (add `--no-cov -p no:cacheprovider` in read-only sandboxes when `pyproject.toml` enables `pytest-cov`, and `--no-cov` on targeted module iterations)
      - Rust: `cargo test --quiet`
      - Node / TS: `pnpm test -- --reporter=dot` (or project quiet equivalent)
      - C / C++: `ctest --output-on-failure`

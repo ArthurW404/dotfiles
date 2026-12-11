@@ -8,9 +8,10 @@ standard tools and whitelisted URLs are active.
 
 from __future__ import annotations
 
+import argparse
 import json
-import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -193,30 +194,65 @@ def sync_claude(
     return changed
 
 
-def main() -> None:
-    if "--test" in sys.argv:
+def load_baseline_from_git(repo_root: Path, git_ref: str) -> dict | None:
+    """Read agents/permissions.json from a committed git ref without touching the working tree."""
+    if not git_ref or git_ref.startswith("-"):
+        print(f"[warn] Invalid git ref '{git_ref}'")
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"{git_ref}:agents/permissions.json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"[warn] Failed to invoke git for ref '{git_ref}': {exc}")
+        return None
+    if proc.returncode != 0:
+        print(f"[warn] Failed to read agents/permissions.json from git ref '{git_ref}'")
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError as exc:
+        print(f"[warn] Invalid JSON in {git_ref}:agents/permissions.json: {exc}")
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Sync baseline agent permissions to Antigravity and Claude Code.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying config files")
+    parser.add_argument("--git-ref", help="Read agents/permissions.json from a committed git ref instead of disk")
+    parser.add_argument("--test", action="store_true", help="Run unit tests")
+    args = parser.parse_args(argv)
+
+    if args.test:
         from test_sync_permissions import run_tests
 
         run_tests()
         return
 
-    dry_run = "--dry-run" in sys.argv
     repo_root = Path(__file__).resolve().parent.parent.parent
-    baseline_path = repo_root / "agents" / "permissions.json"
-
-    if not baseline_path.is_file():
-        print(f"[skip] Baseline permissions not found: {baseline_path}")
-        return
-
-    baseline = load_json(baseline_path)
+    if args.git_ref:
+        baseline = load_baseline_from_git(repo_root, args.git_ref)
+        if baseline is None:
+            sys.exit(1)
+    else:
+        baseline_path = repo_root / "agents" / "permissions.json"
+        if not baseline_path.is_file():
+            print(f"[skip] Baseline permissions not found: {baseline_path}")
+            return
+        baseline = load_json(baseline_path)
 
     # Sync Antigravity
     gemini_config = Path.home() / ".gemini" / "config" / "config.json"
-    sync_antigravity(gemini_config, baseline, dry_run=dry_run)
+    sync_antigravity(gemini_config, baseline, dry_run=args.dry_run)
 
     # Sync Claude Code
     claude_settings = Path.home() / ".claude" / "settings.json"
-    sync_claude(claude_settings, baseline, dry_run=dry_run)
+    sync_claude(claude_settings, baseline, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
