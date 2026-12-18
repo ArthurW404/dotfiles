@@ -21,6 +21,8 @@ STEP_THRESHOLD = 150
 STEP_REWARN_DELTA = 100
 BYTES_THRESHOLD = 350_000
 BYTES_REWARN_DELTA = 250_000
+TOKEN_THRESHOLD = 150_000
+TOKEN_REWARN_DELTA = 75_000
 IDLE_MIN_STEPS = 20
 IDLE_MINUTES_THRESHOLD = 45.0
 TAIL_READ_BYTES = 65_536
@@ -35,6 +37,7 @@ class TranscriptStats:
     latest_user_step: int | None
     idle_minutes: float | None
     is_user_turn: bool = False
+    context_tokens: int | None = None
 
 
 def _sanitize_session_id(raw: str | None) -> str:
@@ -98,8 +101,38 @@ def _ends_with_user_turn(entries: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _compute_idle_minutes(entries: list[dict[str, Any]], user_idx: int) -> float | None:
+    """Measure minutes between USER_INPUT and the preceding non-SYSTEM_MESSAGE entry."""
+    t_user = _parse_iso_utc(entries[user_idx].get("created_at"))
+    if t_user is None:
+        return None
+    for prev_idx in range(user_idx - 1, -1, -1):
+        if entries[prev_idx].get("type") == "SYSTEM_MESSAGE":
+            continue
+        t_prev = _parse_iso_utc(entries[prev_idx].get("created_at"))
+        if t_prev is not None and t_user >= t_prev:
+            return (t_user - t_prev).total_seconds() / 60.0
+        return None
+    return None
+
+
+def _latest_context_tokens(entries: list[dict[str, Any]]) -> int | None:
+    """Extract total prompt tokens (input + cache_read) from the latest model response."""
+    for entry in reversed(entries):
+        if entry.get("type") != "PLANNER_RESPONSE":
+            continue
+        inp = entry.get("input_tokens")
+        cached = entry.get("cache_read_tokens")
+        total = (inp if isinstance(inp, int) and inp > 0 else 0) + (
+            cached if isinstance(cached, int) and cached > 0 else 0
+        )
+        if total > 0:
+            return total
+    return None
+
+
 def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> TranscriptStats:
-    """Inspect transcript tail for total steps, file size, and pre-turn idle time."""
+    """Inspect transcript tail for steps, size, token pressure, and pre-turn idle time."""
     base_steps = max(0, initial_num_steps)
     if transcript_path is None or not transcript_path.is_file():
         return TranscriptStats(base_steps, 0, None, None, False)
@@ -109,6 +142,7 @@ def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> 
     if entries and isinstance(entries[-1].get("step_index"), int):
         steps = max(steps, entries[-1]["step_index"] + 1)
     is_user_turn = _ends_with_user_turn(entries)
+    context_tokens = _latest_context_tokens(entries)
 
     latest_user_step: int | None = None
     idle_minutes: float | None = None
@@ -117,13 +151,9 @@ def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> 
             continue
         raw_step = entries[idx].get("step_index")
         latest_user_step = raw_step if isinstance(raw_step, int) else None
-        if idx > 0:
-            t_user = _parse_iso_utc(entries[idx].get("created_at"))
-            t_prev = _parse_iso_utc(entries[idx - 1].get("created_at"))
-            if t_user is not None and t_prev is not None and t_user >= t_prev:
-                idle_minutes = (t_user - t_prev).total_seconds() / 60.0
+        idle_minutes = _compute_idle_minutes(entries, idx)
         break
-    return TranscriptStats(steps, size_bytes, latest_user_step, idle_minutes, is_user_turn)
+    return TranscriptStats(steps, size_bytes, latest_user_step, idle_minutes, is_user_turn, context_tokens)
 
 
 def _state_path(conversation_id: str, state_dir: Path | None = None) -> Path:
@@ -163,16 +193,36 @@ def _save_state(path: Path, state: dict[str, Any], using_default_dir: bool) -> N
             continue
 
 
+def _is_bloat_due(stats: TranscriptStats, state: dict[str, Any]) -> bool:
+    last_bs = state.get("last_bloat_step")
+    last_bb = state.get("last_bloat_bytes")
+    last_bt = state.get("last_bloat_tokens")
+    if last_bs is None or stats.steps >= last_bs + STEP_REWARN_DELTA:
+        return True
+    if last_bb is not None and stats.size_bytes >= last_bb + BYTES_REWARN_DELTA:
+        return True
+    tok = stats.context_tokens
+    return tok is not None and tok >= TOKEN_THRESHOLD and (last_bt is None or tok >= last_bt + TOKEN_REWARN_DELTA)
+
+
 def _collect_reasons(stats: TranscriptStats, state: dict[str, Any]) -> list[str]:
     reasons: list[str] = []
-    last_bs, last_bb = state.get("last_bloat_step"), state.get("last_bloat_bytes")
-    bloat_due = last_bs is None or stats.steps >= last_bs + STEP_REWARN_DELTA or (
-        last_bb is not None and stats.size_bytes >= last_bb + BYTES_REWARN_DELTA
+    tok = stats.context_tokens
+    if tok is not None and tok < TOKEN_THRESHOLD:
+        state.pop("last_bloat_tokens", None)
+
+    over_limit = (
+        stats.steps >= STEP_THRESHOLD
+        or stats.size_bytes >= BYTES_THRESHOLD
+        or (tok is not None and tok >= TOKEN_THRESHOLD)
     )
-    if (stats.steps >= STEP_THRESHOLD or stats.size_bytes >= BYTES_THRESHOLD) and bloat_due:
-        reasons.append(f"Long session ({stats.steps} steps, {stats.size_bytes // 1024} KB)")
+    if over_limit and _is_bloat_due(stats, state):
+        tok_part = f", ~{tok // 1000}k tok" if tok else ""
+        reasons.append(f"Long session ({stats.steps} steps, {stats.size_bytes // 1024} KB{tok_part})")
         state["last_bloat_step"] = stats.steps
         state["last_bloat_bytes"] = stats.size_bytes
+        if tok is not None:
+            state["last_bloat_tokens"] = tok
     if stats.steps >= IDLE_MIN_STEPS and stats.idle_minutes is not None and stats.idle_minutes >= IDLE_MINUTES_THRESHOLD:
         reasons.append(f"Idle {int(round(stats.idle_minutes))}m (prompt cache likely expired)")
     return reasons
@@ -181,7 +231,7 @@ def _collect_reasons(stats: TranscriptStats, state: dict[str, Any]) -> list[str]
 def evaluate_payload(payload: dict[str, Any], state_dir: Path | None = None) -> dict[str, Any]:
     """Return a zero-token user notice if bloat or idle thresholds fire, else `{}`."""
     inv_num = payload.get("invocationNum")
-    if isinstance(inv_num, int) and inv_num > 1:
+    if isinstance(inv_num, int) and inv_num > 0:
         return {}
     raw_tp = payload.get("transcriptPath")
     transcript_path = Path(raw_tp) if isinstance(raw_tp, str) and raw_tp.strip() else None

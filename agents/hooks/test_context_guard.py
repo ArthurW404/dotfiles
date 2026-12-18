@@ -69,7 +69,7 @@ class TestContextGuard(unittest.TestCase):
             tp = root / "transcript.jsonl"
             _write_transcript(tp, total_steps=5, idle_minutes=1.0)
             res = context_guard.evaluate_payload(
-                {"conversationId": "c1", "invocationNum": 1, "initialNumSteps": 5, "transcriptPath": str(tp)},
+                {"conversationId": "c1", "invocationNum": 0, "initialNumSteps": 5, "transcriptPath": str(tp)},
                 state_dir=root / "state",
             )
             self.assertEqual(res, {})
@@ -79,11 +79,12 @@ class TestContextGuard(unittest.TestCase):
             root = Path(tmp)
             tp = root / "transcript.jsonl"
             _write_transcript(tp, total_steps=200, idle_minutes=1.0)
-            res = context_guard.evaluate_payload(
-                {"conversationId": "c2", "invocationNum": 2, "initialNumSteps": 200, "transcriptPath": str(tp)},
-                state_dir=root / "state",
-            )
-            self.assertEqual(res, {})
+            for inv_num in (1, 2):
+                res = context_guard.evaluate_payload(
+                    {"conversationId": "c2", "invocationNum": inv_num, "initialNumSteps": 200, "transcriptPath": str(tp)},
+                    state_dir=root / "state",
+                )
+                self.assertEqual(res, {})
 
     def test_long_session_step_threshold_and_throttling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -93,7 +94,7 @@ class TestContextGuard(unittest.TestCase):
 
             _write_transcript(tp, total_steps=150, idle_minutes=1.0)
             res1 = context_guard.evaluate_payload(
-                {"conversationId": "c3", "invocationNum": 1, "initialNumSteps": 150, "transcriptPath": str(tp)},
+                {"conversationId": "c3", "invocationNum": 0, "initialNumSteps": 150, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             msg = res1["injectSteps"][0]["systemMessage"]
@@ -104,14 +105,14 @@ class TestContextGuard(unittest.TestCase):
 
             _write_transcript(tp, total_steps=170, idle_minutes=1.0)
             res2 = context_guard.evaluate_payload(
-                {"conversationId": "c3", "invocationNum": 1, "initialNumSteps": 170, "transcriptPath": str(tp)},
+                {"conversationId": "c3", "invocationNum": 0, "initialNumSteps": 170, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             self.assertEqual(res2, {})
 
             _write_transcript(tp, total_steps=255, idle_minutes=1.0)
             res3 = context_guard.evaluate_payload(
-                {"conversationId": "c3", "invocationNum": 1, "initialNumSteps": 255, "transcriptPath": str(tp)},
+                {"conversationId": "c3", "invocationNum": 0, "initialNumSteps": 255, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             self.assertIn("255 steps", res3["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
@@ -122,7 +123,7 @@ class TestContextGuard(unittest.TestCase):
             tp = root / "transcript.jsonl"
             _write_transcript(tp, total_steps=40, idle_minutes=1.0, pad_bytes=360_000)
             res = context_guard.evaluate_payload(
-                {"conversationId": "c4", "invocationNum": 1, "initialNumSteps": 40, "transcriptPath": str(tp)},
+                {"conversationId": "c4", "invocationNum": 0, "initialNumSteps": 40, "transcriptPath": str(tp)},
                 state_dir=root / "state",
             )
             md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
@@ -136,7 +137,7 @@ class TestContextGuard(unittest.TestCase):
             tp_small = root / "small.jsonl"
             _write_transcript(tp_small, total_steps=5, idle_minutes=60.0)
             res_small = context_guard.evaluate_payload(
-                {"conversationId": "c5a", "invocationNum": 1, "initialNumSteps": 5, "transcriptPath": str(tp_small)},
+                {"conversationId": "c5a", "invocationNum": 0, "initialNumSteps": 5, "transcriptPath": str(tp_small)},
                 state_dir=state_dir,
             )
             self.assertEqual(res_small, {})
@@ -144,7 +145,7 @@ class TestContextGuard(unittest.TestCase):
             tp_est = root / "established.jsonl"
             _write_transcript(tp_est, total_steps=25, idle_minutes=60.0)
             res_est = context_guard.evaluate_payload(
-                {"conversationId": "c5b", "invocationNum": 1, "initialNumSteps": 25, "transcriptPath": str(tp_est)},
+                {"conversationId": "c5b", "invocationNum": 0, "initialNumSteps": 25, "transcriptPath": str(tp_est)},
                 state_dir=state_dir,
             )
             md = res_est["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
@@ -171,7 +172,7 @@ class TestContextGuard(unittest.TestCase):
             tp = root / "large_tail.jsonl"
             _write_transcript(tp, total_steps=30, idle_minutes=52.0, pad_bytes=75_000)
             res = context_guard.evaluate_payload(
-                {"conversationId": "c7", "invocationNum": 1, "initialNumSteps": 30, "transcriptPath": str(tp)},
+                {"conversationId": "c7", "invocationNum": 0, "initialNumSteps": 30, "transcriptPath": str(tp)},
                 state_dir=root / "state",
             )
             md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
@@ -205,7 +206,7 @@ class TestContextGuard(unittest.TestCase):
             tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
             res = context_guard.evaluate_payload(
-                {"conversationId": "c9", "invocationNum": 1, "initialNumSteps": 180, "transcriptPath": str(tp)},
+                {"conversationId": "c9", "invocationNum": 0, "initialNumSteps": 180, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             self.assertEqual(res, {})
@@ -214,7 +215,7 @@ class TestContextGuard(unittest.TestCase):
             lines.append(_entry_json(base, 180, "USER_INPUT", "Follow-up"))
             tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
             res_user = context_guard.evaluate_payload(
-                {"conversationId": "c9", "invocationNum": 1, "initialNumSteps": 181, "transcriptPath": str(tp)},
+                {"conversationId": "c9", "invocationNum": 0, "initialNumSteps": 181, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             self.assertIn("181 steps", res_user["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
@@ -228,10 +229,102 @@ class TestContextGuard(unittest.TestCase):
             lines += [_entry_json(base, 160, "USER_INPUT", "y" * 70_000), _entry_json(base, 161, "SYSTEM_MESSAGE", "Hook notice")]
             tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
             res = context_guard.evaluate_payload(
-                {"conversationId": "c10", "invocationNum": 1, "initialNumSteps": 162, "transcriptPath": str(tp)},
+                {"conversationId": "c10", "invocationNum": 0, "initialNumSteps": 162, "transcriptPath": str(tp)},
                 state_dir=state_dir,
             )
             self.assertIn("162 steps", res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_idle_gap_ignores_intervening_system_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "idle_sys.jsonl"
+            base = datetime(2026, 12, 12, 0, 0, 0, tzinfo=timezone.utc)
+            lines = [_entry_json(base, i, "PLANNER_RESPONSE" if i % 2 else "GENERIC") for i in range(25)]
+            lines.append(
+                json.dumps(
+                    {
+                        "step_index": 25,
+                        "type": "SYSTEM_MESSAGE",
+                        "created_at": (base + timedelta(seconds=24, minutes=59)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "content": "Background daemon exited",
+                    }
+                )
+            )
+            lines.append(
+                json.dumps(
+                    {
+                        "step_index": 26,
+                        "type": "USER_INPUT",
+                        "created_at": (base + timedelta(seconds=24, minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "content": "Back after break",
+                    }
+                )
+            )
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            res = context_guard.evaluate_payload(
+                {"conversationId": "c11", "invocationNum": 0, "initialNumSteps": 27, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("Idle 60m", res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_context_token_threshold_rewarn_and_compaction_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "tokens.jsonl"
+            base = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+
+            def write_with_tokens(step: int, inp: int, cached: int) -> None:
+                lines = [_entry_json(base, i, "GENERIC") for i in range(step - 1)]
+                lines.append(
+                    json.dumps(
+                        {
+                            "step_index": step - 1,
+                            "type": "PLANNER_RESPONSE",
+                            "created_at": (base + timedelta(seconds=step - 1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "input_tokens": inp,
+                            "cache_read_tokens": cached,
+                        }
+                    )
+                )
+                lines.append(_entry_json(base, step, "USER_INPUT", f"Turn {step}"))
+                tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            write_with_tokens(40, 12_000, 145_000)
+            res1 = context_guard.evaluate_payload(
+                {"conversationId": "c12", "invocationNum": 0, "initialNumSteps": 41, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("~157k tok", res1["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            write_with_tokens(45, 20_000, 160_000)
+            res2 = context_guard.evaluate_payload(
+                {"conversationId": "c12", "invocationNum": 0, "initialNumSteps": 46, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertEqual(res2, {})
+
+            write_with_tokens(50, 20_000, 220_000)
+            res3 = context_guard.evaluate_payload(
+                {"conversationId": "c12", "invocationNum": 0, "initialNumSteps": 51, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("~240k tok", res3["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            # After /compact, context drops below threshold; climbing back over 150k should fire again.
+            write_with_tokens(55, 10_000, 25_000)
+            self.assertEqual(
+                context_guard.evaluate_payload(
+                    {"conversationId": "c12", "invocationNum": 0, "initialNumSteps": 56, "transcriptPath": str(tp)},
+                    state_dir=state_dir,
+                ),
+                {},
+            )
+            write_with_tokens(70, 5_000, 150_000)
+            res4 = context_guard.evaluate_payload(
+                {"conversationId": "c12", "invocationNum": 0, "initialNumSteps": 71, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("~155k tok", res4["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
 
 
 def run_tests() -> None:
