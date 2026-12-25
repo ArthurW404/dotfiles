@@ -21,6 +21,22 @@ class TestSkillLint(unittest.TestCase):
         text = "# No Frontmatter\nJust text.\n"
         rules = [f.rule for f in skill_lint.lint_text(Path("SKILL.md"), text)]
         self.assertIn("frontmatter", rules)
+        sub_rules = [f.rule for f in skill_lint.lint_text(Path("agents/subagents/reviewer.md"), text)]
+        self.assertIn("frontmatter", sub_rules)
+
+    def test_hardcoded_home_path_flagged_excluding_placeholders(self) -> None:
+        leaked = (
+            "Read [guide](file:///Users/alice/Projects/dotfiles/agents/skills/python-style/SKILL.md).\n"
+            "Inspect /home/bob/repo/config.toml.\n"
+        )
+        findings = skill_lint.lint_text(Path("notes.md"), leaked)
+        self.assertEqual([(f.line, f.rule) for f in findings], [(1, "hardcoded-home-path"), (2, "hardcoded-home-path")])
+
+        safe = (
+            "Avoid hardcoded dirs like `/home/username/` or `/Users/user/`.\n"
+            "Linuxbrew lives at `/home/linuxbrew/.linuxbrew/bin`.\n"
+        )
+        self.assertEqual(skill_lint.lint_text(Path("notes.md"), safe), [])
 
     def test_prompt_injection_and_hidden_unicode(self) -> None:
         text = (
@@ -61,6 +77,27 @@ class TestSkillLint(unittest.TestCase):
                 dotfiles_root=root, memory_root=root / "none", include_external=True
             )
             self.assertEqual(sorted(p.parent.name for p in all_targets), ["ext-skill", "my-skill"])
+
+    def test_collect_default_targets_includes_agents_md_and_subagents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agents = root / "agents"
+            (agents / "skills" / "demo").mkdir(parents=True)
+            (agents / "subagents").mkdir(parents=True)
+            (agents / "AGENTS.md").write_text("# Global Rules\n", encoding="utf-8")
+            (agents / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\ndescription: x\n---\n", encoding="utf-8")
+            (agents / "subagents" / "reviewer.md").write_text("---\nname: reviewer\ndescription: x\n---\n", encoding="utf-8")
+
+            targets = skill_lint.collect_default_targets(dotfiles_root=root, memory_root=root / "none")
+            rel = [p.relative_to(root).as_posix() for p in targets]
+            self.assertEqual(
+                rel,
+                [
+                    "agents/AGENTS.md",
+                    "agents/skills/demo/SKILL.md",
+                    "agents/subagents/reviewer.md",
+                ],
+            )
 
     def test_repo_custom_skills_pass_cleanly(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent.parent
