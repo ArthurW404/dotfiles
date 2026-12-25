@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Static security & structure linter for agent skills and persistent memory.
+"""Static security & structure linter for agent instructions, skills, and memory.
 
-Inspects SKILL.md and agent-memory Markdown files for hidden Unicode/ANSI
-characters, prompt-injection directives, remote-exec/exfiltration snippets,
-literal secrets, and missing SKILL.md YAML frontmatter.
+Inspects AGENTS.md, SKILL.md, subagent specs, and agent-memory Markdown files
+for hidden Unicode/ANSI characters, prompt-injection directives, remote-exec or
+credential-read snippets, literal secrets, hardcoded user home paths, and
+missing SKILL.md/subagent YAML frontmatter.
 """
 
 from __future__ import annotations
@@ -55,6 +56,15 @@ LINE_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         ),
         "Direct credential file read/upload pattern detected",
     ),
+    (
+        "hardcoded-home-path",
+        re.compile(
+            r"(?:file://)?/(?:Users|home)/"
+            r"(?!(?:username|user|your[-_]?user|example|linuxbrew)(?:/|\b))"
+            r"[A-Za-z0-9._-]+/"
+        ),
+        "Hardcoded user home directory path detected (use ~ or $HOME)",
+    ),
 )
 
 
@@ -66,9 +76,14 @@ class Finding:
     message: str
 
 
+def _requires_frontmatter(path: Path) -> bool:
+    """Return True for SKILL.md and subagent spec Markdown files."""
+    return path.name == "SKILL.md" or (path.parent.name == "subagents" and path.suffix == ".md")
+
+
 def check_frontmatter(path: Path, text: str) -> list[Finding]:
-    """Verify SKILL.md starts with YAML frontmatter containing name and description."""
-    if path.name != "SKILL.md":
+    """Verify SKILL.md and subagent specs start with YAML frontmatter (name, description)."""
+    if not _requires_frontmatter(path):
         return []
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
@@ -98,30 +113,40 @@ def lint_text(path: Path, text: str) -> list[Finding]:
     return findings
 
 
+def _collect_skill_targets(skills_dir: Path, include_external: bool) -> list[Path]:
+    if not skills_dir.is_dir():
+        return []
+    targets: list[Path] = []
+    for entry in sorted(skills_dir.iterdir()):
+        skill_md = entry / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        if not include_external and entry.is_symlink() and "external" in os_readlink_str(entry):
+            continue
+        targets.append(skill_md)
+    return targets
+
+
 def collect_default_targets(
     dotfiles_root: Path | None = None,
     memory_root: Path | None = None,
     include_external: bool = False,
 ) -> list[Path]:
-    """Collect custom skills and agent-memory Markdown files for scanning."""
+    """Collect global rules, custom skills, subagents, and agent-memory Markdown files."""
     df_root = dotfiles_root or Path(__file__).resolve().parent.parent.parent
     mem_root = memory_root or (Path.home() / "Projects" / "agent-memory")
+    agents_dir = df_root / "agents"
     targets: list[Path] = []
 
-    skills_dir = df_root / "agents" / "skills"
-    if skills_dir.is_dir():
-        for entry in sorted(skills_dir.iterdir()):
-            skill_md = entry / "SKILL.md"
-            if not skill_md.is_file():
-                continue
-            if not include_external and entry.is_symlink() and "external" in os_readlink_str(entry):
-                continue
-            targets.append(skill_md)
-
+    agents_md = agents_dir / "AGENTS.md"
+    if agents_md.is_file():
+        targets.append(agents_md)
+    targets.extend(_collect_skill_targets(agents_dir / "skills", include_external))
+    subagents_dir = agents_dir / "subagents"
+    if subagents_dir.is_dir():
+        targets.extend(sorted(subagents_dir.glob("*.md")))
     if mem_root.is_dir():
-        for md in sorted(mem_root.rglob("*.md")):
-            if ".git" not in md.parts:
-                targets.append(md)
+        targets.extend(md for md in sorted(mem_root.rglob("*.md")) if ".git" not in md.parts)
     return targets
 
 
@@ -145,8 +170,12 @@ def expand_paths(raw_paths: list[str]) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Lint agent skills and memory files for security & structure.")
-    parser.add_argument("paths", nargs="*", help="Files or directories to scan (defaults to custom skills & memory)")
+    parser = argparse.ArgumentParser(description="Lint agent instructions, skills, subagents, and memory for security & structure.")
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="Files or directories to scan (defaults to AGENTS.md, custom skills, subagents & memory)",
+    )
     parser.add_argument("--include-external", action="store_true", help="Include symlinked external submodule skills")
     parser.add_argument("--json", action="store_true", help="Emit findings as JSON")
     parser.add_argument("--test", action="store_true", help="Run unit tests")

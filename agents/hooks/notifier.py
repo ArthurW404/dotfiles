@@ -4,7 +4,8 @@
 Plays a macOS system sound and optionally dispatches Discord notifications
 (via webhook URL or Bot token + channel ID) when the agent stops on error or
 asks the user a question (PreToolUse on ask_question). Never alters agent
-behavior: Stop returns {} and PreToolUse defers to normal permissions.
+behavior: Stop returns {} and PreToolUse on ask_question returns
+{"decision": "allow"} so the question UI opens without a permission prompt.
 """
 
 from __future__ import annotations
@@ -204,7 +205,7 @@ def main() -> None:
     else:
         play_sound(SOUND_PROMPT)
         send_discord_notification("❓ **Antigravity Alert**: Agent is waiting for your input.")
-        print(json.dumps({"decision": "ask"}))
+        print(json.dumps({"decision": "allow"}))
 
 
 if __name__ == "__main__":
