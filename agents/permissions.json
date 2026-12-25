@@ -4,6 +4,7 @@
   "allow": [
     "command(agent-memory)",
     "command(basename)",
+    "command(bash -n)",
     "command(cat)",
     "command(cmp)",
     "command(compact-log)",
@@ -84,6 +85,7 @@
     "command(bat)",
     "command(eza)",
     "command(find)",
+    "command(shellcheck)",
     "command(sed)",
     "command(awk)",
     "command(cut)",

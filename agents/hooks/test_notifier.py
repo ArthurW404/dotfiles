@@ -15,8 +15,9 @@ class TestNotifier(unittest.TestCase):
         self.assertEqual(notifier.stop_sound(payload), notifier.SOUND_DONE)
 
     def test_stop_sound_error(self) -> None:
-        payload = {"fullyIdle": True, "terminationReason": "ERROR"}
-        self.assertEqual(notifier.stop_sound(payload), notifier.SOUND_ERROR)
+        for reason in ("ERROR", "MAX_TOKEN_BUDGET_EXCEEDED", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS"):
+            payload = {"fullyIdle": True, "terminationReason": reason}
+            self.assertEqual(notifier.stop_sound(payload), notifier.SOUND_ERROR, msg=reason)
 
     def test_stop_sound_silent(self) -> None:
         payload = {"fullyIdle": True, "terminationReason": "USER_CANCELED"}
@@ -86,12 +87,14 @@ class TestNotifier(unittest.TestCase):
             mock_discord.assert_not_called()
 
     def test_main_stop_error_notifies_discord(self) -> None:
-        with mock.patch("sys.argv", ["notifier.py", "--event", "stop"]), \
-             mock.patch("notifier.read_payload", return_value={"fullyIdle": True, "terminationReason": "ERROR"}), \
-             mock.patch("notifier.play_sound"), \
-             mock.patch("notifier.send_discord_notification") as mock_discord:
-            notifier.main()
-            mock_discord.assert_called_once()
+        for reason in ("ERROR", "MAX_INVOCATIONS"):
+            with mock.patch("sys.argv", ["notifier.py", "--event", "stop"]), \
+                 mock.patch("notifier.read_payload", return_value={"fullyIdle": True, "terminationReason": reason}), \
+                 mock.patch("notifier.play_sound"), \
+                 mock.patch("notifier.send_discord_notification") as mock_discord:
+                notifier.main()
+                mock_discord.assert_called_once()
+                self.assertIn(reason, mock_discord.call_args[0][0])
 
 
 if __name__ == "__main__":

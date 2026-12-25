@@ -23,7 +23,12 @@ SOUND_PROMPT = "/System/Library/Sounds/Ping.aiff"
 SOUND_ERROR = "/System/Library/Sounds/Basso.aiff"
 
 SILENT_STOP_REASONS = {"USER_CANCELED"}
-ERROR_STOP_REASONS = {"ERROR", "MAX_TOKEN_BUDGET_EXCEEDED"}
+ERROR_STOP_REASONS = {
+    "ERROR",
+    "MAX_TOKEN_BUDGET_EXCEEDED",
+    "MAX_INVOCATIONS",
+    "MAX_FORCED_INVOCATIONS",
+}
 
 AGENT_DISCORD_CFG = Path.home() / ".config" / "agent" / "discord.json"
 MCP_DISCORD_ENV = Path.home() / ".config" / "mcp" / "discord.env"
