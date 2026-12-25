@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 import notifier
@@ -76,6 +79,18 @@ class TestNotifier(unittest.TestCase):
             self.assertIn(f'url = "{valid_url}"', written)
             self.assertIn('header = "Authorization: Bot secret-tok"', written)
             mock_proc.stdin.close.assert_called_once()
+
+    def test_main_prompt_allows_and_notifies(self) -> None:
+        buf = io.StringIO()
+        with mock.patch("sys.argv", ["notifier.py", "--event", "prompt"]), \
+             mock.patch("notifier.read_payload", return_value={"toolCall": {"name": "ask_question"}}), \
+             mock.patch("notifier.play_sound") as mock_sound, \
+             mock.patch("notifier.send_discord_notification") as mock_discord, \
+             redirect_stdout(buf):
+            notifier.main()
+        mock_sound.assert_called_once_with(notifier.SOUND_PROMPT)
+        mock_discord.assert_called_once()
+        self.assertEqual(json.loads(buf.getvalue()), {"decision": "allow"})
 
     def test_main_stop_clean_does_not_notify_discord(self) -> None:
         with mock.patch("sys.argv", ["notifier.py", "--event", "stop"]), \
