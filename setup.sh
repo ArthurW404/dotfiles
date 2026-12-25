@@ -307,6 +307,19 @@ if [[ -f "$DOTFILES_DIR/agents/hooks/sync_permissions.py" ]]; then
         python3 "$DOTFILES_DIR/agents/hooks/sync_permissions.py" --dry-run
     else
         python3 "$DOTFILES_DIR/agents/hooks/sync_permissions.py"
+        if [[ -d "$DOTFILES_DIR/.git" ]]; then
+            cur_branch="$(git -C "$DOTFILES_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+            is_dirty="$(git -C "$DOTFILES_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)"
+            if [[ ( "$cur_branch" == "master" || "$cur_branch" == "main" ) && -z "$is_dirty" ]]; then
+                head_full="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+                if [[ -n "$head_full" ]]; then
+                    sync_state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+                    mkdir -p "$sync_state_dir" 2>/dev/null || true
+                    printf '%s\n' "$head_full" > "$sync_state_dir/last-synced-rev" 2>/dev/null || true
+                    printf '%s\n' "$head_full" > "$sync_state_dir/last-perms-rev" 2>/dev/null || true
+                fi
+            fi
+        fi
     fi
 fi
 

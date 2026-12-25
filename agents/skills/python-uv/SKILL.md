@@ -39,4 +39,4 @@ Use `uv` for all Python project, environment, and script workflows unless the re
 
 ## Sandbox Notes
 - Commands that write to user-global `uv` tool caches or access PyPI (`uvx`, `uv tool`, `uv add`) fail in Antigravity's default sandbox — run them with `BypassSandbox: true` on the first attempt.
-- Inside read-only sandboxes (e.g., `research` subagents), pass `--no-cov` (or `-o addopts=""`) to `uv run pytest` when `pyproject.toml` enables `pytest-cov` by default so `.coverage` writes do not fail with `Operation not permitted`.
+- Inside read-only sandboxes (e.g., `research` subagents), pass `--no-cov -p no:cacheprovider` to `uv run pytest` when `pyproject.toml` enables `pytest-cov` by default so `.coverage` and `.pytest_cache` writes do not fail or warn with `Operation not permitted`. Also pass `--no-cov` on targeted single-module TDD runs (saving full coverage tables for final verification) to avoid truncating failure output.

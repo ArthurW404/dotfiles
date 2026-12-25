@@ -23,6 +23,8 @@ ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SUDO_VALUE_FLAGS = {"-u", "--user", "-g", "--group", "-C", "--close-from", "-h", "--host", "-p", "--prompt", "-r", "-t"}
 REMOTE_FETCHERS = frozenset({"curl", "wget"})
 SHELL_BINARIES = frozenset({"sh", "bash", "zsh", "fish"})
+GIT_GLOBAL_VALUE_FLAGS = frozenset({"-c", "--git-dir", "--namespace", "--super-prefix", "--config-env"})
+CHECKOUT_VALUE_FLAGS = frozenset({"-b", "-B", "--orphan", "--conflict", "-s", "--source", "-U", "--unified"})
 DECISION_RANK = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
 
 ALLOWED_FF_TARGETS = {
@@ -186,7 +188,7 @@ def parse_git_command(cmd: str) -> tuple[str | None, str | None, list[str]]:
     target_dir = env_cwd
     while idx < len(tokens):
         token = tokens[idx]
-        if token == "-C" and idx + 1 < len(tokens):
+        if token in ("-C", "--work-tree") and idx + 1 < len(tokens):
             target_dir = tokens[idx + 1]
             idx += 2
         elif token.startswith("-C") and len(token) > 2:
@@ -195,7 +197,7 @@ def parse_git_command(cmd: str) -> tuple[str | None, str | None, list[str]]:
         elif token.startswith("--work-tree="):
             target_dir = token.split("=", 1)[1]
             idx += 1
-        elif token in ("-c", "--git-dir"):
+        elif token in GIT_GLOBAL_VALUE_FLAGS:
             idx += 2
         elif token.startswith("-"):
             idx += 1
@@ -290,7 +292,7 @@ def _parse_checkout_switch(args: list[str]) -> tuple[bool, str | None, str | Non
 
 
 def _parse_branch_creation(args: list[str]) -> tuple[bool, str | None, str | None]:
-    if any(arg in BRANCH_NON_CREATION_FLAGS for arg in args):
+    if any(arg in BRANCH_NON_CREATION_FLAGS for arg in args) or _has_short_flag(args, "dDmMcCarlvuf"):
         return False, None, None
     if any(arg.startswith(BRANCH_NON_CREATION_PREFIXES) for arg in args):
         return False, None, None
@@ -500,15 +502,10 @@ def eval_git_command(
         return "deny", "'git reset --hard' destroys uncommitted changes. Use 'git stash' or targeted checkout."
     if git_subcmd == "clean" and ("--force" in git_args or _has_short_flag(git_args, "f")):
         return "deny", "'git clean -f' permanently deletes untracked files without recovery."
-    if git_subcmd in ("checkout", "restore") and (
-        re.search(r"\s(--\s+)?\.\s*$", cmd) or re.search(r"\s(--staged\s+)?\.\s*$", cmd)
-    ):
+    if git_subcmd in ("checkout", "restore") and _is_wholesale_discard(git_args):
         return "force_ask", "Wholesale discard of all working tree changes. User confirmation required."
-    if git_subcmd == "branch":
-        if _is_protected_branch_force_move(git_args, branch):
-            return "deny", "Force-moving or overwriting protected branch 'main'/'master' is prohibited."
-        if _has_short_flag(git_args, "D"):
-            return "force_ask", "Force deleting a git branch ('git branch -D'). User confirmation required."
+    if git_subcmd == "branch" and (branch_res := _eval_git_branch(git_args, branch)):
+        return branch_res
 
     if git_subcmd in ("rebase", "merge"):
         if any(arg in ("--abort", "--quit") for arg in git_args):
@@ -525,6 +522,33 @@ def eval_git_command(
         return "force_ask", "Wiping stashed changes ('git stash drop/clear'). User confirmation required."
 
     return "allow", "Safe git command"
+
+
+def _is_wholesale_discard(args: list[str]) -> bool:
+    """Return True if `git checkout` / `git restore` discards `.` across the tree."""
+    rest = iter(args)
+    for tok in rest:
+        if tok == "--":
+            return "." in rest
+        if tok in CHECKOUT_VALUE_FLAGS:
+            next(rest, None)
+        elif tok == ".":
+            return True
+    return False
+
+
+def _eval_git_branch(git_args: list[str], branch: str | None) -> tuple[str, str] | None:
+    """Check `git branch` for protected-branch force moves/deletes and force deletes."""
+    if _is_protected_branch_force_move(git_args, branch):
+        return "deny", "Force-moving or overwriting protected branch 'main'/'master' is prohibited."
+    has_force = "--force" in git_args or _has_short_flag(git_args, "f")
+    is_delete = "--delete" in git_args or _has_short_flag(git_args, "d")
+    if _has_short_flag(git_args, "D") or (is_delete and has_force):
+        positionals = [arg for arg in git_args if not arg.startswith("-") and arg not in ("&&", "||", ";", "|")]
+        if any(pos in ("main", "master") for pos in positionals):
+            return "deny", "Force-deleting protected branch 'main'/'master' is prohibited."
+        return "force_ask", "Force deleting a git branch ('git branch -D'). User confirmation required."
+    return None
 
 
 def _is_protected_branch_force_move(args: list[str], current_branch: str | None = None) -> bool:
@@ -619,8 +643,27 @@ def _extract_hook_cwd(payload: dict) -> str | None:
     return None
 
 
+def _is_standalone_ampersand(cmd: str, idx: int) -> bool:
+    """Return True when `&` at idx is a background separator (not `&&`, `>&`, `<&`, `|&`, `&>`)."""
+    prev = cmd[idx - 1] if idx > 0 else ""
+    nxt = cmd[idx + 1] if idx + 1 < len(cmd) else ""
+    return prev not in (">", "<", "|", "&") and nxt not in ("&", ">")
+
+
+def _segment_delim_len(cmd: str, idx: int) -> int:
+    """Return delimiter length (1 or 2) if cmd[idx] starts a command separator, else 0."""
+    ch = cmd[idx]
+    if ch in (";", "\n"):
+        return 1
+    if ch in ("&", "|") and idx + 1 < len(cmd) and cmd[idx + 1] == ch:
+        return 2
+    if ch == "&" and _is_standalone_ampersand(cmd, idx):
+        return 1
+    return 0
+
+
 def split_command_segments(cmd: str) -> list[str]:
-    """Split a shell command on unquoted &&, ||, ;, or newline delimiters."""
+    """Split a shell command on unquoted &&, ||, ;, &, or newline delimiters."""
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
@@ -640,15 +683,11 @@ def split_command_segments(cmd: str) -> list[str]:
         elif quote == ch:
             quote = None
             buf.append(ch)
-        elif quote is None and ch in (";", "\n"):
+        elif quote is None and (delim := _segment_delim_len(cmd, i)):
             if seg := "".join(buf).strip():
                 segments.append(seg)
             buf = []
-        elif quote is None and ch in ("&", "|") and i + 1 < n and cmd[i + 1] == ch:
-            if seg := "".join(buf).strip():
-                segments.append(seg)
-            buf = []
-            i += 1
+            i += delim - 1
         else:
             buf.append(ch)
         i += 1
@@ -747,8 +786,29 @@ def _has_pipe_to_shell(stages: list[str]) -> bool:
     return False
 
 
-def _evaluate_stage(stage: str, cwd: str | None) -> tuple[str, str]:
+def _extract_shell_c_command(tokens: list[str]) -> str | None:
+    """Extract inline command string from `sh/bash/zsh/fish -c <cmd>`."""
+    if not tokens or Path(tokens[0]).name not in SHELL_BINARIES:
+        return None
+    idx = 1
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--" or not tok.startswith("-"):
+            return None
+        if tok in ("-c", "--command") or (not tok.startswith("--") and "c" in tok[1:]):
+            nxt = idx + 1
+            if nxt < len(tokens) and tokens[nxt] == "--":
+                nxt += 1
+            return tokens[nxt] if nxt < len(tokens) else None
+        idx += 2 if tok in ("-o", "+o") else 1
+    return None
+
+
+def _evaluate_stage(stage: str, cwd: str | None, depth: int = 0) -> tuple[str, str]:
     cleaned = _strip_outer_parens(stage)
+    tokens, env_cwd = _strip_shell_wrappers(_tokenize(cleaned))
+    if depth < 3 and (inner_cmd := _extract_shell_c_command(tokens)):
+        return evaluate_command(inner_cmd, cwd=_resolve_git_dir(env_cwd, cwd), _depth=depth + 1)
     git_subcmd, git_dir, git_args = parse_git_command(cleaned)
     if git_subcmd:
         effective_dir = _resolve_git_dir(git_dir, cwd)
@@ -756,14 +816,14 @@ def _evaluate_stage(stage: str, cwd: str | None) -> tuple[str, str]:
     return eval_system_command(cleaned)
 
 
-def _evaluate_segment(segment: str, cwd: str | None) -> tuple[str, str]:
+def _evaluate_segment(segment: str, cwd: str | None, depth: int = 0) -> tuple[str, str]:
     cleaned = _strip_outer_parens(segment)
     stages = _split_pipe_stages(cleaned)
     if len(stages) > 1 and _has_pipe_to_shell(stages):
         return "deny", "Piping untrusted remote scripts directly to shell (curl | sh) is prohibited."
     worst: tuple[str, str] = ("allow", "Command passed safety checks")
     for stage in stages:
-        decision, reason = _evaluate_stage(stage, cwd)
+        decision, reason = _evaluate_stage(stage, cwd, depth=depth)
         if DECISION_RANK.get(decision, 0) >= DECISION_RANK.get(worst[0], 0):
             worst = (decision, reason)
             if decision == "deny":
@@ -771,7 +831,7 @@ def _evaluate_segment(segment: str, cwd: str | None) -> tuple[str, str]:
     return worst
 
 
-def evaluate_command(command: str, cwd: str | None = None) -> tuple[str, str]:
+def evaluate_command(command: str, cwd: str | None = None, _depth: int = 0) -> tuple[str, str]:
     """Evaluate single or compound commands and return strictest (decision, reason)."""
     cmd = command.strip()
     if not cmd:
@@ -788,7 +848,7 @@ def evaluate_command(command: str, cwd: str | None = None) -> tuple[str, str]:
             is_cd, current_cwd = _apply_cd_segment(seg, current_cwd)
             if is_cd:
                 continue
-        decision, reason = _evaluate_segment(seg, current_cwd)
+        decision, reason = _evaluate_segment(seg, current_cwd, depth=_depth)
         if DECISION_RANK.get(decision, 0) >= DECISION_RANK.get(worst[0], 0):
             worst = (decision, reason)
             if decision == "deny":
