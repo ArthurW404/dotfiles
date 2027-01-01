@@ -25,6 +25,31 @@ def _entry_json(base: datetime, idx: int, etype: str, content: str | None = None
     return json.dumps(payload)
 
 
+def _planner_json(base: datetime, idx: int, inp: int, cached: int) -> str:
+    return json.dumps(
+        {
+            "step_index": idx,
+            "type": "PLANNER_RESPONSE",
+            "created_at": (base + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "input_tokens": inp,
+            "cache_read_tokens": cached,
+        }
+    )
+
+
+def _checkpoint_json(base: datetime, idx: int) -> str:
+    return json.dumps(
+        {
+            "step_index": idx,
+            "type": "CHECKPOINT",
+            "created_at": (base + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "input_tokens": 29_000,
+            "cache_read_tokens": 300_000,
+            "content": "# Resuming from a compaction",
+        }
+    )
+
+
 def _write_transcript(
     path: Path,
     total_steps: int,
@@ -325,6 +350,65 @@ class TestContextGuard(unittest.TestCase):
                 state_dir=state_dir,
             )
             self.assertIn("~155k tok", res4["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+    def test_immediate_post_checkpoint_turn_ignores_pre_compact_bloat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "fresh_ckpt.jsonl"
+            base = datetime(2026, 12, 19, 0, 0, 0, tzinfo=timezone.utc)
+            lines = [_entry_json(base, 0, "GENERIC", "x" * 380_000)]
+            lines += [_entry_json(base, i, "GENERIC") for i in range(1, 200)]
+            lines.append(_planner_json(base, 200, 25_000, 300_000))
+            lines.append(_entry_json(base, 201, "USER_INPUT", "/compact"))
+            lines.append(_checkpoint_json(base, 202))
+            lines.append(_entry_json(base, 203, "USER_INPUT", "First turn after compact"))
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            stats = context_guard.inspect_transcript(tp, 204)
+            self.assertIsNone(stats.context_tokens)
+            self.assertTrue(stats.just_compacted)
+            res = context_guard.evaluate_payload(
+                {"conversationId": "c13a", "invocationNum": 0, "initialNumSteps": 204, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertEqual(res, {})
+
+    def test_post_compact_lean_tokens_override_cumulative_steps_and_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state_dir = Path(tmp), Path(tmp) / "state"
+            tp = root / "compacted.jsonl"
+            base = datetime(2026, 12, 19, 0, 0, 0, tzinfo=timezone.utc)
+
+            lines = [_entry_json(base, 0, "GENERIC", "x" * 380_000)]
+            lines += [_entry_json(base, i, "GENERIC") for i in range(1, 200)]
+            lines += [_planner_json(base, 200, 25_000, 300_000), _entry_json(base, 201, "USER_INPUT", "Pre-compact")]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res_pre = context_guard.evaluate_payload(
+                {"conversationId": "c13b", "invocationNum": 0, "initialNumSteps": 202, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("~325k tok", res_pre["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            lines += [_entry_json(base, 202, "USER_INPUT", "/compact"), _checkpoint_json(base, 203)]
+            lines += [_entry_json(base, i, "GENERIC") for i in range(204, 325)]
+            lines += [_planner_json(base, 325, 8_800, 80_000), _entry_json(base, 326, "USER_INPUT", "Lean post-compact")]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res_lean = context_guard.evaluate_payload(
+                {"conversationId": "c13b", "invocationNum": 0, "initialNumSteps": 327, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertEqual(res_lean, {})
+
+            lines += [_planner_json(base, 327, 12_000, 146_000), _entry_json(base, 328, "USER_INPUT", "Grew again")]
+            tp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res_regrown = context_guard.evaluate_payload(
+                {"conversationId": "c13b", "invocationNum": 0, "initialNumSteps": 329, "transcriptPath": str(tp)},
+                state_dir=state_dir,
+            )
+            self.assertIn("~158k tok", res_regrown["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
 
 
 def run_tests() -> None:

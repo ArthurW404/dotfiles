@@ -38,6 +38,7 @@ class TranscriptStats:
     idle_minutes: float | None
     is_user_turn: bool = False
     context_tokens: int | None = None
+    just_compacted: bool = False
 
 
 def _sanitize_session_id(raw: str | None) -> str:
@@ -116,19 +117,24 @@ def _compute_idle_minutes(entries: list[dict[str, Any]], user_idx: int) -> float
     return None
 
 
-def _latest_context_tokens(entries: list[dict[str, Any]]) -> int | None:
-    """Extract total prompt tokens (input + cache_read) from the latest model response."""
+def _extract_context_telemetry(entries: list[dict[str, Any]]) -> tuple[int | None, bool]:
+    """Extract latest post-checkpoint prompt tokens and whether compaction just occurred."""
+    saw_planner = False
     for entry in reversed(entries):
-        if entry.get("type") != "PLANNER_RESPONSE":
+        etype = entry.get("type")
+        if etype == "CHECKPOINT":
+            return None, not saw_planner
+        if etype != "PLANNER_RESPONSE":
             continue
+        saw_planner = True
         inp = entry.get("input_tokens")
         cached = entry.get("cache_read_tokens")
         total = (inp if isinstance(inp, int) and inp > 0 else 0) + (
             cached if isinstance(cached, int) and cached > 0 else 0
         )
         if total > 0:
-            return total
-    return None
+            return total, False
+    return None, False
 
 
 def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> TranscriptStats:
@@ -142,7 +148,7 @@ def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> 
     if entries and isinstance(entries[-1].get("step_index"), int):
         steps = max(steps, entries[-1]["step_index"] + 1)
     is_user_turn = _ends_with_user_turn(entries)
-    context_tokens = _latest_context_tokens(entries)
+    context_tokens, just_compacted = _extract_context_telemetry(entries)
 
     latest_user_step: int | None = None
     idle_minutes: float | None = None
@@ -153,7 +159,9 @@ def inspect_transcript(transcript_path: Path | None, initial_num_steps: int) -> 
         latest_user_step = raw_step if isinstance(raw_step, int) else None
         idle_minutes = _compute_idle_minutes(entries, idx)
         break
-    return TranscriptStats(steps, size_bytes, latest_user_step, idle_minutes, is_user_turn, context_tokens)
+    return TranscriptStats(
+        steps, size_bytes, latest_user_step, idle_minutes, is_user_turn, context_tokens, just_compacted
+    )
 
 
 def _state_path(conversation_id: str, state_dir: Path | None = None) -> Path:
@@ -205,18 +213,22 @@ def _is_bloat_due(stats: TranscriptStats, state: dict[str, Any]) -> bool:
     return tok is not None and tok >= TOKEN_THRESHOLD and (last_bt is None or tok >= last_bt + TOKEN_REWARN_DELTA)
 
 
+def _is_over_bloat_limit(stats: TranscriptStats) -> bool:
+    """Return True when live context exceeds thresholds (tokens authoritative over cumulative size)."""
+    if stats.just_compacted:
+        return False
+    if stats.context_tokens is not None:
+        return stats.context_tokens >= TOKEN_THRESHOLD
+    return stats.steps >= STEP_THRESHOLD or stats.size_bytes >= BYTES_THRESHOLD
+
+
 def _collect_reasons(stats: TranscriptStats, state: dict[str, Any]) -> list[str]:
     reasons: list[str] = []
     tok = stats.context_tokens
-    if tok is not None and tok < TOKEN_THRESHOLD:
+    if stats.just_compacted or (tok is not None and tok < TOKEN_THRESHOLD):
         state.pop("last_bloat_tokens", None)
 
-    over_limit = (
-        stats.steps >= STEP_THRESHOLD
-        or stats.size_bytes >= BYTES_THRESHOLD
-        or (tok is not None and tok >= TOKEN_THRESHOLD)
-    )
-    if over_limit and _is_bloat_due(stats, state):
+    if _is_over_bloat_limit(stats) and _is_bloat_due(stats, state):
         tok_part = f", ~{tok // 1000}k tok" if tok else ""
         reasons.append(f"Long session ({stats.steps} steps, {stats.size_bytes // 1024} KB{tok_part})")
         state["last_bloat_step"] = stats.steps
